@@ -364,6 +364,7 @@ const postSummarySchema = z.object({
   uuid: z.string(),
   caption: z.string().nullish(),
   status: z.string().nullish(),
+  review_status: z.string().nullish(),
   scheduled_time: z.string().nullish(),
   image_count: z.number().nullish(),
   linkedin_publish: z.boolean().nullish(),
@@ -379,6 +380,7 @@ const postsListOutput = {
 const postDetailOutput = {
   uuid: z.string().optional(),
   status: z.string().nullish(),
+  review_status: z.string().nullish(),
   caption: z.string().nullish(),
   post_url: z.string().nullish(),
   image_count: z.number().nullish(),
@@ -390,6 +392,37 @@ const postDetailOutput = {
   profile_id: z.string().nullish(),
   message: z.string().nullish(),
   platforms: z.array(z.string()).nullish(),
+};
+
+const reviewCommentSchema = z.object({
+  id: z.string().optional(),
+  author: z.string().nullish(),
+  body: z.string().nullish(),
+  action_type: z.string().nullish(),
+  created_at: z.string().nullish(),
+});
+
+const postReviewOutput = {
+  uuid: z.string().optional(),
+  review_status: z.string().nullish(),
+  review_url: z.string().nullish(),
+  token: z.string().nullish(),
+  comments: z.array(reviewCommentSchema).optional(),
+  message: z.string().optional(),
+};
+
+const reviewLinkOutput = {
+  token: z.string().optional(),
+  title: z.string().nullish(),
+  review_url: z.string().optional(),
+  posts: z.array(
+    z.object({
+      uuid: z.string(),
+      review_url: z.string().optional(),
+      review_status: z.string().nullish(),
+    })
+  ).optional(),
+  message: z.string().optional(),
 };
 
 const deleteGraphicOutput = {
@@ -430,6 +463,21 @@ function optBool(value: unknown): boolean | undefined {
   if (value === 1 || value === "1" || value === "true") return true;
   if (value === 0 || value === "0" || value === "false") return false;
   return undefined;
+}
+
+function formatReviewComments(comments: any[]): string {
+  if (!Array.isArray(comments) || comments.length === 0) {
+    return "No comments yet.";
+  }
+
+  return comments
+    .map((c) => {
+      const author = c.author || "Reviewer";
+      const action = c.action_type && c.action_type !== "comment" ? ` (${c.action_type})` : "";
+      const when = c.created_at ? ` — ${fmtDate(c.created_at)}` : "";
+      return `- **${author}**${action}${when}: ${c.body || ""}`;
+    })
+    .join("\n");
 }
 
 function summarizeTemplate(t: any) {
@@ -512,6 +560,13 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
         "### Social post (only if they asked)",
         "Reuse the same profile_id. create_post(profile_id) → set_post_images → schedule/publish ONLY named platforms.",
         "If profile_id is missing, call get_profiles — do not tell the user you cannot proceed.",
+        "",
+        "### Team review (only if they asked)",
+        "Use review tools only when the user asks to review, comment, approve, request changes, or share a review link.",
+        "list_posts(review_status) or get_post_review to inspect. add_post_comment does not change status.",
+        "set_post_review_status: in_review to submit, approved to approve, changes_requested (body required) to send back.",
+        "Do not approve or request changes unless they asked. Do not fold review into Design Agent or publish.",
+        "create_review_link for a shareable https://app.contentdrips.com/review/{token} URL.",
         "",
         "### Browse tools",
         "get_my_templates / search_templates only when they ask to show/find/pick. Never silent auto-pick.",
@@ -1379,23 +1434,29 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
     "list_posts",
     {
       title: "List posts",
-      description: "List your posts by status (draft, scheduled, published, or all)",
+      description:
+        "List your posts by publish status and/or review status. " +
+        "Use review_status when the user asks for posts in review, approved, or with changes requested.",
       inputSchema: {
         status: z.enum(["draft", "scheduled", "published", "publishing", "failed", ""]).optional()
-          .describe("Filter by status. Leave empty for all posts."),
+          .describe("Filter by publish status. Leave empty for all posts."),
+        review_status: z.enum(["draft", "in_review", "changes_requested", "approved"]).optional()
+          .describe("Filter by team review status."),
       },
       outputSchema: postsListOutput,
       annotations: annot("List posts", READ_CLOSED),
     },
-    async ({ status }) => {
+    async ({ status, review_status }) => {
       try {
-        const result = await laravel.listPosts(apiToken, status || undefined);
+        const result = await laravel.listPosts(apiToken, status || undefined, review_status);
         const posts = result.posts || [];
         let text = `Found ${result.count} post(s):\n\n`;
         
         for (const p of posts) {
           text += `**${p.caption || "(No caption)"}**\n`;
-          text += `  UUID: \`${p.uuid}\`  |  Status: ${p.status}\n`;
+          text += `  UUID: \`${p.uuid}\`  |  Status: ${p.status}`;
+          if (p.review_status) text += `  |  Review: ${p.review_status}`;
+          text += `\n`;
           if (p.scheduled_time) text += `  Scheduled: ${p.scheduled_time}\n`;
           if (p.image_count > 0) text += `  Images: ${p.image_count}\n`;
           const platforms = [];
@@ -1413,6 +1474,7 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
               uuid: String(p.uuid),
               caption: optStr(p.caption),
               status: optStr(p.status),
+              review_status: optStr(p.review_status),
               scheduled_time: optStr(p.scheduled_time),
               image_count: toNum(p.image_count),
               linkedin_publish: optBool(p.linkedin_publish),
@@ -1444,6 +1506,7 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
         let text = `**Post details**\n\nUUID: \`${result.uuid}\`\n`;
         if (result.post_url) text += `View/Edit: ${result.post_url}\n`;
         text += `Status: ${result.status}\n`;
+        if (result.review_status) text += `Review: ${result.review_status}\n`;
         if (result.caption) text += `Caption: ${result.caption}\n`;
         if (result.image_count) text += `Images: ${result.image_count}\n`;
         if (result.scheduled_time) text += `Scheduled: ${result.scheduled_time}\n`;
@@ -1453,6 +1516,7 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
           structuredContent: {
             uuid: result.uuid != null ? String(result.uuid) : uuid,
             status: optStr(result.status),
+            review_status: optStr(result.review_status),
             caption: optStr(result.caption),
             post_url: optStr(result.post_url),
             image_count: toNum(result.image_count),
@@ -1460,6 +1524,198 @@ export function createContentDripsMcpHandler(apiToken: string, env: Env) {
             error_log: optStr(result.error_log),
             linkedin_publish: optBool(result.linkedin_publish),
             instagram_publish: optBool(result.instagram_publish),
+          },
+        };
+      } catch (error: any) {
+        return { content: [{ type: "text" as const, text: `Error: ${error.message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_post_review",
+    {
+      title: "Get post review",
+      description:
+        "Get a post's team review status, caption comments, and existing review URL. " +
+        "Use when the user asks for comments, approval status, or the review link. " +
+        "Does not change status.",
+      inputSchema: {
+        uuid: z.string().describe("The post UUID"),
+      },
+      outputSchema: postReviewOutput,
+      annotations: annot("Get post review", READ_CLOSED),
+    },
+    async ({ uuid }) => {
+      try {
+        const result = await laravel.getPostReview(uuid, apiToken);
+        const comments = result.comments || [];
+        let text = `**Post review**\n\nUUID: \`${result.uuid || uuid}\`\n`;
+        text += `Review status: ${result.review_status || "draft"}\n`;
+        if (result.review_url) text += `Review link: ${result.review_url}\n`;
+        text += `\nComments:\n${formatReviewComments(comments)}`;
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: {
+            uuid: result.uuid != null ? String(result.uuid) : uuid,
+            review_status: optStr(result.review_status),
+            review_url: optStr(result.review_url),
+            token: optStr(result.token),
+            comments: comments.map((c: any) => ({
+              id: c.id != null ? String(c.id) : undefined,
+              author: optStr(c.author),
+              body: optStr(c.body),
+              action_type: optStr(c.action_type),
+              created_at: optStr(c.created_at),
+            })),
+          },
+        };
+      } catch (error: any) {
+        return { content: [{ type: "text" as const, text: `Error: ${error.message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "add_post_comment",
+    {
+      title: "Add post comment",
+      description:
+        "Add a caption comment on a post. Does not change review status. " +
+        "Use when the user wants to leave feedback without approving or requesting changes.",
+      inputSchema: {
+        uuid: z.string().describe("The post UUID"),
+        body: z.string().describe("Comment text"),
+      },
+      outputSchema: postReviewOutput,
+      annotations: annot("Add post comment", WRITE_CLOSED),
+    },
+    async ({ uuid, body }) => {
+      try {
+        const result = await laravel.addPostComment(uuid, apiToken, body);
+        const comment = result.comment || {};
+        return {
+          content: [{
+            type: "text" as const,
+            text:
+              `Comment added on \`${uuid}\`.\n\n` +
+              `Review status: ${result.review_status || "draft"} (unchanged)\n` +
+              `${comment.author || "Reviewer"}: ${comment.body || body}`,
+          }],
+          structuredContent: {
+            uuid,
+            review_status: optStr(result.review_status),
+            comments: comment.body
+              ? [{
+                  id: comment.id != null ? String(comment.id) : undefined,
+                  author: optStr(comment.author),
+                  body: optStr(comment.body),
+                  action_type: optStr(comment.action_type),
+                  created_at: optStr(comment.created_at),
+                }]
+              : undefined,
+          },
+        };
+      } catch (error: any) {
+        return { content: [{ type: "text" as const, text: `Error: ${error.message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "set_post_review_status",
+    {
+      title: "Set post review status",
+      description:
+        "Submit, approve, or request changes on a post. " +
+        "Use only when the user asked: in_review to submit, approved to approve, " +
+        "changes_requested to send back (body required), draft to reset. " +
+        "Writes a matching comment. Do not call this as part of Design Agent or publish.",
+      inputSchema: {
+        uuid: z.string().describe("The post UUID"),
+        status: z.enum(["draft", "in_review", "changes_requested", "approved"])
+          .describe("New review status"),
+        body: z.string().optional().describe("Optional note. Required when status is changes_requested."),
+      },
+      outputSchema: postReviewOutput,
+      annotations: annot("Set post review status", WRITE_CLOSED),
+    },
+    async ({ uuid, status, body }) => {
+      if (status === "changes_requested" && !body?.trim()) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: "Error: Add a comment explaining the changes you need before requesting changes.",
+          }],
+          isError: true,
+        };
+      }
+
+      try {
+        const result = await laravel.setPostReviewStatus(uuid, apiToken, { status, body });
+        const comments = result.comments || [];
+        let text = `Review status for \`${result.uuid || uuid}\` is now **${result.review_status || status}**.\n`;
+        if (result.review_url) text += `\nReview link: ${result.review_url}\n`;
+        text += `\nComments:\n${formatReviewComments(comments)}`;
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: {
+            uuid: result.uuid != null ? String(result.uuid) : uuid,
+            review_status: optStr(result.review_status) ?? status,
+            review_url: optStr(result.review_url),
+            token: optStr(result.token),
+            comments: comments.map((c: any) => ({
+              id: c.id != null ? String(c.id) : undefined,
+              author: optStr(c.author),
+              body: optStr(c.body),
+              action_type: optStr(c.action_type),
+              created_at: optStr(c.created_at),
+            })),
+          },
+        };
+      } catch (error: any) {
+        return { content: [{ type: "text" as const, text: `Error: ${error.message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "create_review_link",
+    {
+      title: "Create review link",
+      description:
+        "Create or reuse a shareable team review link for 1–30 posts. " +
+        "Same posts return the same token. Use when the user wants to share posts for review.",
+      inputSchema: {
+        post_uuids: z.array(z.string()).min(1).max(30).describe("Post UUIDs on this workspace"),
+        title: z.string().optional().describe("Optional title for the review board"),
+      },
+      outputSchema: reviewLinkOutput,
+      annotations: annot("Create review link", WRITE_CLOSED),
+    },
+    async ({ post_uuids, title }) => {
+      try {
+        const result = await laravel.createReviewLink(apiToken, { post_uuids, title });
+        const posts = result.posts || [];
+        let text = `Review link ready.\n\nBoard: ${result.review_url || ""}\n`;
+        if (result.title) text += `Title: ${result.title}\n`;
+        if (posts.length) {
+          text += `\nPosts:\n`;
+          for (const p of posts) {
+            text += `- \`${p.uuid}\` (${p.review_status || "draft"}): ${p.review_url || ""}\n`;
+          }
+        }
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: {
+            token: optStr(result.token),
+            title: optStr(result.title),
+            review_url: optStr(result.review_url),
+            posts: posts.map((p: any) => ({
+              uuid: String(p.uuid),
+              review_url: optStr(p.review_url),
+              review_status: optStr(p.review_status),
+            })),
           },
         };
       } catch (error: any) {

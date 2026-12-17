@@ -146,9 +146,10 @@ export class LaravelClient {
   // POSTS CRUD
   // =========================================================================
 
-  async listPosts(apiKey: string, status?: string): Promise<any> {
+  async listPosts(apiKey: string, status?: string, reviewStatus?: string): Promise<any> {
     const params = new URLSearchParams();
     if (status) params.append("status", status);
+    if (reviewStatus) params.append("review_status", reviewStatus);
     return this.request(`/api/mcp/posts?${params.toString()}`, apiKey);
   }
 
@@ -186,6 +187,42 @@ export class LaravelClient {
   async deletePost(uuid: string, apiKey: string): Promise<any> {
     return this.request(`/api/mcp/posts/${uuid}`, apiKey, {
       method: "DELETE",
+    });
+  }
+
+  // =========================================================================
+  // POST REVIEW
+  // =========================================================================
+
+  async getPostReview(uuid: string, apiKey: string): Promise<any> {
+    return this.request(`/api/mcp/posts/${uuid}/review`, apiKey);
+  }
+
+  async addPostComment(uuid: string, apiKey: string, body: string): Promise<any> {
+    return this.request(`/api/mcp/posts/${uuid}/comments`, apiKey, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    });
+  }
+
+  async setPostReviewStatus(
+    uuid: string,
+    apiKey: string,
+    data: { status: string; body?: string }
+  ): Promise<any> {
+    return this.request(`/api/mcp/posts/${uuid}/review-status`, apiKey, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  async createReviewLink(
+    apiKey: string,
+    data: { post_uuids: string[]; title?: string }
+  ): Promise<any> {
+    return this.request("/api/mcp/review-links", apiKey, {
+      method: "POST",
+      body: JSON.stringify(data),
     });
   }
 
